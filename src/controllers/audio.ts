@@ -153,14 +153,15 @@ class AudioController {
     // POST /audios/:id/analyze — "Analyze reference audio" on a Shadowing
     // question: what VoiceAnalyzer measures in this audio alone (saying its
     // text) for { stressWords ("accept, apology"), stressSource (dictionary |
-    // reference), stressWordsIpa? (display only: "accept: əkˈsept, apology:
+    // reference), referenceStressWords? (the stress words checked against the
+    // reference voice instead of the dictionary: "record"), stressWordsIpa? (display only: "accept: əkˈsept, apology:
     // əˈpɒlədʒi", or an object { accept: "əkˈsept" }), stressWordsViet? (display
     // only: the Vietnamese pronunciation code, syllables separated by hyphens,
     // same forms: { apology: "ơ-pô-lơ-di" }) }. Nothing is saved.
     // → VoiceAnalyzer's reply, with each word's spelled syllables (hyphenated)
     // and its IPA syllables (syllabified).
     public async analyze(req: Request, res: Response): Promise<void> {
-        const { stressWords, stressSource, stressWordsIpa, stressWordsViet } = (req.body ?? {}) as Record<string, unknown>;
+        const { stressWords, stressSource, stressWordsIpa, stressWordsViet, referenceStressWords } = (req.body ?? {}) as Record<string, unknown>;
         if (typeof stressWords !== 'string' || !stressWords.trim()) {
             res.status(400).send({ message: 'Type a stress word first.' });
             return;
@@ -187,7 +188,8 @@ class AudioController {
         }
         try {
             const source = stressSource === 'reference' ? 'reference' : 'dictionary';
-            res.json(await analyzeReference(bytes, audio.text, stressWords.trim(), source, ipa, viet));
+            const refWords = typeof referenceStressWords === 'string' ? referenceStressWords.trim() : '';
+            res.json(await analyzeReference(bytes, audio.text, stressWords.trim(), source, ipa, viet, refWords));
         } catch (err: any) {
             if (err instanceof VoiceAnalyzerError) {
                 res.status(err.status).send({ message: err.message });

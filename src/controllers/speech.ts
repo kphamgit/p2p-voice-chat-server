@@ -2,9 +2,10 @@ import { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import UploadToS3, { RECORDINGS_PREFIX } from './upload_to_s3.js';
 import { isOpenAiConfigured, transcribeAudio, translateEnToVi, type AudioFile } from '../openai.js';
-import { connectedSpeechOnly, evaluateRecording, VoiceAnalyzerError, type ScoringOptions } from '../voiceAnalyzer.js';
+import { connectedSpeechOnly, evaluateRecording, generatedVietCodes, VoiceAnalyzerError, type ScoringOptions } from '../voiceAnalyzer.js';
 import { plainText } from '../audio.js';
 import { prisma } from '../prisma.js';
+import { wordTags } from '../nlp.js';
 
 // Speech recognition for students' spoken answers (see src/openai.ts), and
 // Shadowing scoring (see src/voiceAnalyzer.ts). Each request carries one recording as the multipart `audio` field (kept in
@@ -101,6 +102,68 @@ class SpeechController {
         }
     }
 
+    // GET /speech/shadowing/:itemId/viet — the Vietnamese pronunciation code of
+    // every word of a Shadowing question's sentence, for the app to show under
+    // the words the teacher ticked (scoringOptions.viet_words), as the
+    // phuyenenglish.com quiz does. One entry per word position, in order (words
+    // are the sentence's runs of letters and apostrophes):
+    // → { words: [{ word: "Have", code: "hev" | null }, ...] }.
+    // A word in the dictionary gets its saved code: of its entries (the
+    // Vietnamese dictionary's first, then Longman's), the one for its part of
+    // speech in the sentence (wink-nlp's tag, see wordTags: "record" as a verb
+    // gets the verb's code), else its first entry; as the Django app does with
+    // spaCy. Any other word gets the code VoiceAnalyzer makes from the CMU
+    // dictionary; null when neither has it. Display only.
+    public async shadowingViet(req: Request, res: Response): Promise<void> {
+        const itemId = Number(req.params['itemId']);
+        if (!Number.isInteger(itemId) || itemId <= 0) {
+            res.status(400).send({ message: 'itemId must be a positive number.' });
+            return;
+        }
+        const item = await prisma.questionItem.findUnique({ where: { id: itemId }, select: { format: true, questionText: true } });
+        if (!item) {
+            res.status(404).send({ message: `Question item ${itemId} not found.` });
+            return;
+        }
+        if (item.format !== SHADOWING_FORMAT) {
+            res.json({ words: [] });
+            return;
+        }
+        const sentence = plainText(item.questionText).slice(0, 1000);
+        const matches = sentence.match(/[A-Za-z']+/g) ?? [];
+        const keyOf = (w: string) => w.toLowerCase().replace(/^'+|'+$/g, '');
+        const keys = [...new Set(matches.map(keyOf).filter(Boolean))];
+        // word -> its entries [(part of speech label, code)], in order of preference
+        const saved = new Map<string, { label: string; code: string }[]>();
+        try {
+            const rows = await prisma.partOfSpeech.findMany({
+                where: {
+                    dictEntry: { OR: keys.map((k) => ({ headWord: { equals: k, mode: 'insensitive' as const } })) },
+                    vietPronCode: { not: null },
+                },
+                select: { id: true, name: true, vietPronCode: true, dictEntry: { select: { headWord: true, source: true } } },
+            });
+            rows.sort((a, b) =>
+                Number(a.dictEntry.source !== VIET_DICT_SOURCE) - Number(b.dictEntry.source !== VIET_DICT_SOURCE) || a.id - b.id);
+            for (const r of rows) {
+                const k = r.dictEntry.headWord.toLowerCase();
+                const code = firstCode(r.vietPronCode);
+                if (code) saved.set(k, [...(saved.get(k) ?? []), { label: r.name.trim().toLowerCase(), code }]);
+            }
+        } catch (err) {
+            console.error(`❌ Dictionary lookup for item ${itemId}'s Vietnamese codes failed:`, err);
+        }
+        const missing = keys.filter((k) => !saved.has(k));
+        const made = missing.length ? await generatedVietCodes(missing.join(' ')) : {};
+        const tags = wordTags(sentence);
+        res.json({
+            words: matches.map((word, i) => {
+                const entries = saved.get(keyOf(word));
+                return { word, code: entries ? pickEntry(entries, tags[i] ?? null) : (made[keyOf(word)] ?? null) };
+            }),
+        });
+    }
+
     // POST /speech/shadowing — scores a Shadowing attempt with VoiceAnalyzer:
     // the multipart `audio` (16 kHz mono 16-bit WAV, as the Flutter app
     // records) and an `itemId` form field. The sentence, the reference (the
@@ -166,3 +229,44 @@ class SpeechController {
 }
 
 export default new SpeechController();
+
+// The Vietnamese dictionary's source name (its entries' codes come first).
+const VIET_DICT_SOURCE = 'ho-ngoc-duc-stardict';
+
+// The first alternative of a saved vietPronCode (a JSON array such as
+// '["ờ"]', or plain text), or null.
+function firstCode(saved: string | null): string | null {
+    if (!saved?.trim()) return null;
+    let value: unknown = saved;
+    try {
+        value = JSON.parse(saved);
+    } catch {
+        // plain text
+    }
+    if (Array.isArray(value)) value = value.find((v) => typeof v === 'string' && v.trim());
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+// How the dictionary labels each part of speech (Universal POS tag): English
+// names and the Vietnamese dictionary's (matched by their start, so "danh từ,
+// số nhiều ..." is a noun). The Django app's _DICT_LABELS.
+const DICT_LABELS: Record<string, string[]> = {
+    VERB: ['verb', 'động từ'],
+    AUX: ['verb', 'động từ'],
+    NOUN: ['noun', 'danh từ'],
+    PROPN: ['noun', 'danh từ'],
+    ADJ: ['adjective', 'tính từ'],
+    ADV: ['adverb', 'phó từ'],
+    ADP: ['preposition', 'giới từ'],
+    CCONJ: ['conjunction', 'liên từ'],
+    SCONJ: ['conjunction', 'liên từ'],
+    PRON: ['pronoun', 'đại từ'],
+    DET: ['article', 'determiner', 'mạo từ', 'tính từ chỉ định', 'đại từ chỉ định', 'tính từ sở hữu'],
+};
+
+// The code of the entry for part of speech `tag` among a word's entries: the
+// first whose label is that part of speech, else the word's first entry.
+function pickEntry(entries: { label: string; code: string }[], tag: string | null): string {
+    const labels = tag ? (DICT_LABELS[tag] ?? []) : [];
+    return (entries.find((e) => labels.some((l) => e.label.startsWith(l))) ?? entries[0]!).code;
+}

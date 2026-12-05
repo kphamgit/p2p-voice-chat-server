@@ -107,6 +107,7 @@ model QuestionItem {
   trailingAudio              Audio?    @relation("QuestionTrailingAudio", fields: [trailingAudioId], references: [id], onDelete: Restrict)
   checkOrder                 Boolean   @default(false) @map("check_order") // only applies to question format 8
   halfHandsFree              Boolean   @default(false) @map("half_hands_free") // only applies to question format 7: the student app starts the microphone by itself once the question's audio ends (the student still taps to stop)
+  overStop                   Boolean   @default(false) @map("over_stop") // only applies to question format 7: the student can end the recording by saying "over" at the end of the answer, instead of tapping stop (independent of halfHandsFree)
   // only applies to question format 9 (Shadowing): how VoiceAnalyzer scores the student's recording,
   // as the phuyenenglish.com teacher panel's Scoring options send them: { targeted_words,
   // strict_connected_speech, link_tolerance, stress_words, stress_contrast_ratio,

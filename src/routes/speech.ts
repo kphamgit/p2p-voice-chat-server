@@ -26,5 +26,7 @@ router.post('/transcribe', audioUpload, SpeechController.transcribe);
 router.post('/transcribe-and-save', audioUpload, SpeechController.transcribeAndSave);
 // Shadowing scoring (VoiceAnalyzer).
 router.post('/shadowing', audioUpload, SpeechController.shadowing);
+// The Vietnamese codes of a Shadowing question's words (display only).
+router.get('/shadowing/:itemId/viet', SpeechController.shadowingViet);
 
 export default router;

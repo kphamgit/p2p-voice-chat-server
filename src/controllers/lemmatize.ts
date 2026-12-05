@@ -1,10 +1,5 @@
 import { Request, Response } from 'express';
-import winkNLP from 'wink-nlp';
-import model from 'wink-eng-lite-web-model';
-
-// Load the language model once at startup — it's too slow to load per request.
-const nlp = winkNLP(model);
-const its = nlp.its;
+import { its, nlp } from '../nlp.js';
 
 // Cap input size so one request can't tie up the server.
 const MAX_TEXT_LENGTH = 10_000;

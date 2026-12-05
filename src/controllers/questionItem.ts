@@ -20,6 +20,7 @@ interface ItemBody {
     showExplanationWhenCorrect?: boolean; // default false
     checkOrder?: boolean; // default false; only applies to question format 8
     halfHandsFree?: boolean; // default false; only applies to question format 7
+    overStop?: boolean; // default false; only applies to question format 7 (saying "over" ends the recording)
     hideText?: boolean; // default false; only applies to question format 9
     scoringOptions?: ScoringOptions | null; // only applies to question format 9 (see scoringOptionsProblem)
     itemGroupId?: number;
@@ -42,7 +43,15 @@ interface ScoringOptions {
     stress_words: string; // "accept, apology": the words whose syllable stress is checked
     stress_contrast_ratio: number; // share of the reference's stressed/unstressed contrast to reach (0.1–1)
     melody_min_similarity: number; // melody shape similarity for "Same melody" (0.1–0.9)
-    stress_source: 'dictionary' | 'reference'; // who decides the right stressed syllable
+    // who decides the right stressed syllable: the admin app now always saves dictionary (the CMU
+    // dictionary's first pronunciation); reference is kept for older questions (every word)
+    stress_source: 'dictionary' | 'reference';
+    // optional: the stress words checked against the reference voice instead of the dictionary
+    // (the teacher ticked "Use reference voice"), e.g. "record, present"
+    reference_stress_words?: string;
+    // optional, display only: the words whose Vietnamese pronunciation code the student sees,
+    // e.g. "family, good" ("" shows none; omitted on older questions)
+    viet_words?: string;
     fall_match_ratio: number; // paused check; share of the reference's fall (0.1–1)
     rise_match_ratio: number; // paused check; share of the reference's rise (0.1–1)
     // optional, display only: the stress words' IPA, "accept: əkˈsept, apology: əˈpɒlədʒi"
@@ -72,6 +81,9 @@ function scoringOptionsProblem(value: unknown): string | null {
     for (const key of ['targeted_words', 'stress_words']) {
         if (typeof o[key] !== 'string') return `scoringOptions.${key} must be text.`;
     }
+    for (const key of ['reference_stress_words', 'viet_words']) {
+        if (o[key] !== undefined && typeof o[key] !== 'string') return `scoringOptions.${key} must be text.`;
+    }
     if (o.stress_words_ipa !== undefined && typeof o.stress_words_ipa !== 'string') {
         return 'scoringOptions.stress_words_ipa must be text.';
     }
@@ -100,7 +112,7 @@ function scoringOptionsProblem(value: unknown): string | null {
         }
     }
     const known = new Set([
-        'targeted_words', 'stress_words', 'stress_words_ipa', 'stress_words_viet', 'helper_words', 'strict_connected_speech', 'stress_source', 'link_tolerance', ...Object.keys(SCORING_RANGES),
+        'targeted_words', 'stress_words', 'stress_words_ipa', 'stress_words_viet', 'helper_words', 'strict_connected_speech', 'stress_source', 'reference_stress_words', 'viet_words', 'link_tolerance', ...Object.keys(SCORING_RANGES),
     ]);
     const unknown = Object.keys(o).find((k) => !known.has(k));
     return unknown ? `scoringOptions has an unknown option: ${unknown}.` : null;
@@ -198,10 +210,10 @@ class QuestionItemController {
     }
 
     // POST /question-items — create a question item from
-    // { itemNumber, itemGroupId, questionText?, questionPrompt?, answerKey?, choices?, format? (default 1), media?, audioId?, trailingAudioId?, explanation?, showExplanationWhenCorrect?, checkOrder?, halfHandsFree?, hideText?, scoringOptions? }.
+    // { itemNumber, itemGroupId, questionText?, questionPrompt?, answerKey?, choices?, format? (default 1), media?, audioId?, trailingAudioId?, explanation?, showExplanationWhenCorrect?, checkOrder?, halfHandsFree?, overStop?, hideText?, scoringOptions? }.
     public async create(req: Request, res: Response): Promise<void> {
         try {
-            const { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, hideText, scoringOptions, itemGroupId } = req.body as ItemBody;
+            const { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, overStop, hideText, scoringOptions, itemGroupId } = req.body as ItemBody;
             if (invalidFormat(format)) {
                 res.status(400).send({ message: 'format must be a whole number.' });
                 return;
@@ -226,6 +238,10 @@ class QuestionItemController {
                 res.status(400).send({ message: 'halfHandsFree must be true or false.' });
                 return;
             }
+            if (overStop !== undefined && typeof overStop !== 'boolean') {
+                res.status(400).send({ message: 'overStop must be true or false.' });
+                return;
+            }
             if (hideText !== undefined && typeof hideText !== 'boolean') {
                 res.status(400).send({ message: 'hideText must be true or false.' });
                 return;
@@ -247,7 +263,7 @@ class QuestionItemController {
                 return;
             }
             const created = await prisma.questionItem.create({
-                data: { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, hideText, scoringOptions: scoringOptionsData(scoringOptions), itemGroupId },
+                data: { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, overStop, hideText, scoringOptions: scoringOptionsData(scoringOptions), itemGroupId },
                 include: WITH_AUDIO,
             });
             let item;
@@ -298,6 +314,7 @@ class QuestionItemController {
                         showExplanationWhenCorrect: source.showExplanationWhenCorrect,
                         checkOrder: source.checkOrder,
                         halfHandsFree: source.halfHandsFree,
+                        overStop: source.overStop,
                         hideText: source.hideText,
                         scoringOptions: source.scoringOptions ?? Prisma.DbNull,
                         // media is filled in below, once its images are copied.
@@ -341,12 +358,12 @@ class QuestionItemController {
     }
 
     // PUT /question-items/:id — update any of itemNumber, questionText, questionPrompt, answerKey, choices, format,
-    // media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, hideText,
+    // media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, overStop, hideText,
     // scoringOptions, itemGroupId. Saving media also deletes the item's images it no longer uses.
     public async update(req: Request, res: Response): Promise<void> {
         try {
             const id = Number(req.params.id);
-            const { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, hideText, scoringOptions, itemGroupId } = req.body as ItemBody;
+            const { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, overStop, hideText, scoringOptions, itemGroupId } = req.body as ItemBody;
             if (invalidFormat(format)) {
                 res.status(400).send({ message: 'format must be a whole number.' });
                 return;
@@ -369,6 +386,10 @@ class QuestionItemController {
             }
             if (halfHandsFree !== undefined && typeof halfHandsFree !== 'boolean') {
                 res.status(400).send({ message: 'halfHandsFree must be true or false.' });
+                return;
+            }
+            if (overStop !== undefined && typeof overStop !== 'boolean') {
+                res.status(400).send({ message: 'overStop must be true or false.' });
                 return;
             }
             if (hideText !== undefined && typeof hideText !== 'boolean') {
@@ -402,7 +423,7 @@ class QuestionItemController {
             }
             let item = await prisma.questionItem.update({
                 where: { id },
-                data: { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, hideText, scoringOptions: scoringOptionsData(scoringOptions), itemGroupId }, // undefined fields are left unchanged
+                data: { itemNumber, questionText, questionPrompt, answerKey, choices, format, media, audioId, trailingAudioId, explanation, showExplanationWhenCorrect, checkOrder, halfHandsFree, overStop, hideText, scoringOptions: scoringOptionsData(scoringOptions), itemGroupId }, // undefined fields are left unchanged
                 include: WITH_AUDIO,
             });
             if (media !== undefined) {

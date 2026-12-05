@@ -80,11 +80,13 @@ export async function analyzeReference(
     stressSource: StressSource,
     stressWordsIpa = '',
     stressWordsViet = '',
+    referenceStressWords = '',
 ): Promise<ReferenceAnalysis> {
     const form = new FormData();
     form.append('spoken_text', sentence);
     form.append('stress_words', stressWords);
     form.append('stress_source', stressSource);
+    form.append('reference_stress_words', referenceStressWords);
     form.append('stress_words_ipa', stressWordsIpa);
     form.append('stress_words_viet', stressWordsViet);
     form.append('reference_file', new Blob([new Uint8Array(audio)], { type: 'audio/mpeg' }), 'reference.mp3');
@@ -106,6 +108,9 @@ export interface ScoringOptions {
     stress_contrast_ratio?: number;
     melody_min_similarity?: number;
     stress_source?: StressSource;
+    // the stress words checked against the reference voice instead of the CMU dictionary
+    reference_stress_words?: string;
+    viet_words?: string; // display only: the words whose Vietnamese code the student sees (not sent)
     fall_match_ratio?: number;
     rise_match_ratio?: number;
     stress_words_ipa?: string; // display only (see analyzeReference)
@@ -158,6 +163,7 @@ export async function evaluateRecording(
     form.append('stress_contrast_ratio', String(o.stress_contrast_ratio ?? 0.6));
     form.append('melody_min_similarity', String(o.melody_min_similarity ?? 0.35));
     form.append('stress_source', o.stress_source === 'reference' ? 'reference' : 'dictionary');
+    form.append('reference_stress_words', o.reference_stress_words ?? '');
     form.append('stress_words_ipa', o.stress_words_ipa ?? '');
     form.append('stress_words_viet', o.stress_words_viet ?? '');
     if (reference) {
@@ -225,5 +231,23 @@ async function addHyphenation(words: StressWord[]): Promise<void> {
             fitting = (stressed === 1 ? closed : opened).length ? (stressed === 1 ? closed : opened) : fitting;
         }
         w.hyphenated = fitting[0] ?? null;
+    }
+}
+
+// The analyzer's Vietnamese pronunciation codes for the words of `text`, made
+// from the CMU dictionary (GET /api/viet-codes): { word in lower case: code or
+// null }. Display only: {} when the analyzer can't be reached.
+export async function generatedVietCodes(text: string): Promise<Record<string, string | null>> {
+    const key = process.env['VOICE_ANALYZER_API_KEY'];
+    try {
+        const res = await fetch(`${BASE_URL}/api/viet-codes?text=${encodeURIComponent(text.slice(0, 1000))}`, {
+            headers: key ? { 'X-API-Key': key } : {},
+            signal: AbortSignal.timeout(15_000),
+        });
+        const data = (await res.json().catch(() => null)) as { codes?: Record<string, string | null> } | null;
+        return res.ok && data?.codes && typeof data.codes === 'object' ? data.codes : {};
+    } catch (err) {
+        console.error('❌ Vietnamese codes from VoiceAnalyzer failed:', err);
+        return {};
     }
 }
